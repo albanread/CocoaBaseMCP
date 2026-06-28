@@ -1,0 +1,79 @@
+-- cocoa_data — a shared SQLite mirror of the macOS Objective-C surface.
+--
+-- Built once from the SDK; queried by every data-driven compiler in the
+-- portfolio (MacModula2, MacNCL, MacBCPL, MF66, …). The point is to STOP
+-- re-deriving narrow projections from the source on every new need: capture the
+-- raw material faithfully here, then derive whatever a compiler wants by query.
+--
+--   RAW layer  — a dumb, faithful mirror; makes no decisions.
+--       rt_*  : the live Objective-C runtime (libobjc, via ctypes)
+--       bs_*  : Apple's BridgeSupport XML metadata
+--   DERIVED layer — computed FROM raw, re-runnable, evolvable; never touches the OS.
+--       structs / struct_fields : resolved layouts (member names + offsets + tier)
+--
+-- Re-run the raw ingest only when the SDK changes; rebuild derived whenever the
+-- derivation logic changes.
+
+PRAGMA journal_mode = OFF;
+PRAGMA synchronous  = OFF;
+
+-- ========================================================== RAW: Obj-C runtime
+CREATE TABLE rt_classes (
+  name        TEXT PRIMARY KEY,
+  superclass  TEXT
+);
+
+CREATE TABLE rt_methods (
+  class     TEXT NOT NULL,
+  selector  TEXT NOT NULL,
+  is_class  INTEGER NOT NULL,      -- 0 = instance, 1 = class (on the metaclass)
+  encoding  TEXT,                  -- raw @encode type signature, verbatim
+  PRIMARY KEY (class, selector, is_class)
+) WITHOUT ROWID;
+CREATE INDEX ix_rt_methods_sel ON rt_methods(selector);
+
+-- ========================================================== RAW: BridgeSupport
+-- Every element keeps its complete attribute dict as JSON in `attrs`, so nothing
+-- the XML carries is ever lost — even attributes no compiler models yet.
+CREATE TABLE bs_structs   (framework TEXT, name TEXT, type64 TEXT, attrs TEXT);
+CREATE TABLE bs_enums     (framework TEXT, name TEXT, value  TEXT, attrs TEXT);
+CREATE TABLE bs_constants (framework TEXT, name TEXT, type64 TEXT, attrs TEXT);
+CREATE TABLE bs_cftypes   (framework TEXT, name TEXT, type64 TEXT, attrs TEXT);
+CREATE TABLE bs_opaques   (framework TEXT, name TEXT, type64 TEXT, attrs TEXT);
+
+CREATE TABLE bs_functions (framework TEXT, name TEXT, attrs TEXT);
+CREATE TABLE bs_function_args (
+  framework TEXT, function TEXT, kind TEXT, idx INTEGER, type64 TEXT, attrs TEXT
+);                                  -- kind: 'arg' | 'retval'
+
+CREATE TABLE bs_classes   (framework TEXT, name TEXT, attrs TEXT);
+CREATE TABLE bs_methods (
+  framework TEXT, class TEXT, selector TEXT, is_class INTEGER, attrs TEXT
+);
+CREATE TABLE bs_method_args (
+  framework TEXT, class TEXT, selector TEXT, is_class INTEGER,
+  kind TEXT, idx INTEGER, type64 TEXT, attrs TEXT
+);                                  -- kind: 'arg' | 'retval'
+
+CREATE INDEX ix_bs_structs_name   ON bs_structs(name);
+CREATE INDEX ix_bs_methods_sel    ON bs_methods(selector);
+CREATE INDEX ix_bs_enums_name     ON bs_enums(name);
+CREATE INDEX ix_bs_constants_name ON bs_constants(name);
+
+-- ================================================================ DERIVED layer
+-- Populated by derive.py (next slice) from the raw encodings. The resolved struct
+-- layouts every compiler shares — member names, byte offsets, ABI tier — so no
+-- compiler parses an @encode string itself.
+CREATE TABLE structs (
+  name      TEXT PRIMARY KEY,       -- 'CMTime' (or a synthetic id for anonymous)
+  encoding  TEXT,                   -- source encoding (named type64, or runtime token)
+  size      INTEGER,
+  align     INTEGER,
+  tier      TEXT,                   -- flat | nested | object
+  shape     TEXT                    -- name-stripped canonical form, for matching an
+);                                  -- anonymous runtime return `{?=qiIq}` to its name
+CREATE TABLE struct_fields (
+  struct  TEXT, idx INTEGER, name TEXT, ty TEXT, offset INTEGER,
+  PRIMARY KEY (struct, idx)         -- ty: leaf code | '^' | 'struct:NAME' | '[N]ty'
+);
+CREATE INDEX ix_structs_shape ON structs(shape);

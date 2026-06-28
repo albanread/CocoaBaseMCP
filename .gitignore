@@ -1,0 +1,6 @@
+# the database is a regenerable cache of the SDK — rebuild it, don't commit it
+cocoa.sqlite
+cocoa.sqlite-*
+*.sql.dump
+__pycache__/
+*.pyc

@@ -1,0 +1,281 @@
+"""Obj-C @encode layout engine — a Python port of MacModula2's newm2-cocoa-encoding.
+
+Parses an Obj-C type-encoding string (runtime form `{?=qiIq}` or the named
+BridgeSupport `type64` `{CMTime="value"q...}`) into a layout tree, then computes:
+  * Apple-arm64 C layout  — size / align / field offsets (natural alignment)
+  * AAPCS64 return class   — registers vs sret (HFA aware)
+  * exposure tier          — flat | nested | object
+  * canon(shape)           — name-stripped signature, so an anonymous runtime
+                             return matches its named BridgeSupport definition
+
+A `Ty` is a plain dict tagged by 'k':
+  {'k':'scalar','s':'F64'} {'k':'ptr'} {'k':'bitfield','bits':3} {'k':'unknown','ch':'?'}
+  {'k':'struct','name':str|None,'fields':[{'name':str|None,'ty':Ty},…]}
+  {'k':'union', …same as struct…}   {'k':'array','len':int,'elem':Ty}
+"""
+
+# encoding char -> scalar name (arm64 / LP64 widths)
+SCALAR_CHARS = {
+    "c": "I8", "C": "U8", "B": "Bool",
+    "s": "I16", "S": "U16",
+    "i": "I32", "I": "U32",
+    "l": "I64", "q": "I64", "L": "U64", "Q": "U64",
+    "f": "F32", "d": "F64", "D": "F64",  # long double == double on arm64-darwin
+    "@": "Ptr", "#": "Ptr", "*": "Ptr", ":": "Ptr",
+}
+SCALAR_SIZE = {
+    "I8": 1, "U8": 1, "Bool": 1, "I16": 2, "U16": 2,
+    "I32": 4, "U32": 4, "I64": 8, "U64": 8, "F32": 4, "F64": 8, "Ptr": 8,
+}
+# canonical single-char per scalar, for the name-stripped shape signature
+NORM = {
+    "I8": "c", "U8": "C", "Bool": "B", "I16": "s", "U16": "S",
+    "I32": "i", "U32": "I", "I64": "q", "U64": "Q", "F32": "f", "F64": "d", "Ptr": "@",
+}
+SIZE_CAP = 256
+_QUALS = set("rnNoORV ")
+
+
+# --------------------------------------------------------------------- parser
+class _Parser:
+    def __init__(self, s: str):
+        self.b = s
+        self.i = 0
+
+    def peek(self):
+        return self.b[self.i] if self.i < len(self.b) else None
+
+    def bump(self):
+        c = self.peek()
+        if c is not None:
+            self.i += 1
+        return c
+
+    def skip_quals(self):
+        while self.peek() in _QUALS:
+            self.i += 1
+
+    def number(self) -> int:
+        n = 0
+        while (c := self.peek()) is not None and c.isdigit():
+            n = n * 10 + int(c)
+            self.i += 1
+        return n
+
+    def tag(self):
+        start = self.i
+        while (c := self.peek()) is not None and c not in "=})":
+            self.i += 1
+        s = self.b[start:self.i]
+        return None if s in ("", "?") else s
+
+    def quoted(self) -> str:
+        self.bump()  # opening "
+        start = self.i
+        while self.peek() not in (None, '"'):
+            self.i += 1
+        s = self.b[start:self.i]
+        self.bump()  # closing "
+        return s
+
+    def parse_type(self):
+        self.skip_quals()
+        c = self.peek()
+        if c == "{":
+            return self.parse_agg("}")
+        if c == "(":
+            return self.parse_agg(")")
+        if c == "[":
+            return self.parse_array()
+        if c == "^":
+            self.bump()
+            self.parse_type()  # consume pointee, model as opaque pointer
+            return {"k": "ptr"}
+        if c == "b":
+            self.bump()
+            return {"k": "bitfield", "bits": self.number()}
+        if c is None:
+            return {"k": "unknown", "ch": ""}
+        self.bump()
+        return _scalar(c)
+
+    def parse_array(self):
+        self.bump()  # [
+        n = self.number()
+        elem = self.parse_type()
+        if self.peek() == "]":
+            self.bump()
+        return {"k": "array", "len": n, "elem": elem}
+
+    def parse_agg(self, close):
+        openc = self.bump()
+        name = self.tag()
+        if self.peek() != "=":
+            if self.peek() == close:
+                self.bump()
+            return {"k": "unknown", "ch": openc}  # opaque / bodyless
+        self.bump()  # =
+        fields = self.parse_fields(close)
+        if not fields:
+            return {"k": "unknown", "ch": openc}  # empty body — unmodelable
+        return {"k": "struct" if close == "}" else "union", "name": name, "fields": fields}
+
+    def parse_fields(self, close):
+        fields = []
+        while True:
+            self.skip_quals()
+            c = self.peek()
+            if c is None or c == close:
+                if c == close:
+                    self.bump()
+                break
+            if c == '"':
+                fields.append({"name": self.quoted(), "ty": self.parse_type()})
+            else:
+                fields.append({"name": None, "ty": self.parse_type()})
+        return fields
+
+
+def _scalar(c):
+    name = SCALAR_CHARS.get(c)
+    return {"k": "scalar", "s": name} if name else {"k": "unknown", "ch": c}
+
+
+def parse(enc: str):
+    """Parse one type (the leading type of a method encoding, ignoring its tail)."""
+    return _Parser(enc).parse_type()
+
+
+# --------------------------------------------------------------------- layout
+def round_up(x, a):
+    return x if a <= 1 else ((x + a - 1) // a) * a
+
+
+def size_align(ty):
+    k = ty["k"]
+    if k == "scalar":
+        s = SCALAR_SIZE[ty["s"]]
+        return s, s
+    if k == "ptr":
+        return 8, 8
+    if k == "bitfield":
+        return max((ty["bits"] + 7) // 8, 1), 1
+    if k == "unknown":
+        return 0, 1
+    if k == "array":
+        es, ea = size_align(ty["elem"])
+        return round_up(es, ea) * ty["len"], max(ea, 1)
+    if k == "struct":
+        _, sz, al = _lay(ty["fields"])
+        return sz, al
+    if k == "union":
+        sz, al = 0, 1
+        for f in ty["fields"]:
+            fs, fa = size_align(f["ty"])
+            sz, al = max(sz, fs), max(al, fa, 1)
+        return round_up(sz, al), al
+    return 0, 1
+
+
+def _lay(fields):
+    off, al, laid = 0, 1, []
+    for f in fields:
+        fs, fa = size_align(f["ty"])
+        fa = max(fa, 1)
+        off = round_up(off, fa)
+        laid.append((f.get("name"), off, f["ty"]))
+        off += fs
+        al = max(al, fa)
+    return laid, round_up(off, al), al
+
+
+def top_fields(ty):
+    """Top-level (name, offset, ty) of a struct/union; [] otherwise."""
+    if ty["k"] == "struct":
+        return _lay(ty["fields"])[0]
+    if ty["k"] == "union":
+        return [(f.get("name"), 0, f["ty"]) for f in ty["fields"]]
+    return []
+
+
+# --------------------------------------------------------------------- ABI / tier
+def hfa(ty):
+    """(width_bits, member_count) if a homogeneous float aggregate, else None."""
+    k = ty["k"]
+    if k == "scalar":
+        return {"F32": (32, 1), "F64": (64, 1)}.get(ty["s"])
+    if k == "array":
+        h = hfa(ty["elem"])
+        return (h[0], h[1] * ty["len"]) if h else None
+    if k == "struct":
+        acc = None
+        for f in ty["fields"]:
+            h = hfa(f["ty"])
+            if h is None:
+                return None
+            if acc is None:
+                acc = h
+            elif acc[0] == h[0]:
+                acc = (acc[0], acc[1] + h[1])
+            else:
+                return None
+        return acc
+    return None
+
+
+def abi_return(ty):
+    h = hfa(ty)
+    if h and 1 <= h[1] <= 4:
+        return "registers"
+    size, _ = size_align(ty)
+    return "registers" if size <= 16 else "sret"
+
+
+def _has(ty, pred):
+    if pred(ty):
+        return True
+    k = ty["k"]
+    if k in ("struct", "union"):
+        return any(_has(f["ty"], pred) for f in ty["fields"])
+    if k == "array":
+        return _has(ty["elem"], pred)
+    return False
+
+
+def classify(ty):
+    """(tier, reason): object is the always-correct fallback; structural blockers
+    are checked before size."""
+    if _has(ty, lambda t: t["k"] == "union"):
+        return "object", "contains a union"
+    if _has(ty, lambda t: t["k"] == "bitfield"):
+        return "object", "contains a bitfield"
+    if _has(ty, lambda t: t["k"] == "unknown"):
+        return "object", "unmodelable field"
+    if size_align(ty)[0] > SIZE_CAP:
+        return "object", "oversize"
+    if ty["k"] == "struct":
+        nested = any(f["ty"]["k"] in ("struct", "union", "array") for f in ty["fields"]) \
+            or _has(ty, lambda t: t["k"] == "array")
+        return ("nested", "nested/array") if nested else ("flat", "flat scalars")
+    if ty["k"] == "array":
+        return "nested", "array"
+    return "flat", "scalar"
+
+
+def canon(ty):
+    """Name-stripped canonical signature: `{CMTime="value"q…}` and `{?=qiIq}` both
+    canon to `{qiIq}`, so a compiler can match an anonymous return to its name."""
+    k = ty["k"]
+    if k == "scalar":
+        return NORM[ty["s"]]
+    if k == "ptr":
+        return "^"
+    if k == "struct":
+        return "{" + "".join(canon(f["ty"]) for f in ty["fields"]) + "}"
+    if k == "union":
+        return "(" + "".join(canon(f["ty"]) for f in ty["fields"]) + ")"
+    if k == "array":
+        return f"[{ty['len']}{canon(ty['elem'])}]"
+    if k == "bitfield":
+        return f"b{ty['bits']}"
+    return "?"

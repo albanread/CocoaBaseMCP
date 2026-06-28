@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""Build cocoa.sqlite: apply the schema, run the raw ingests, print a summary.
+
+    python3 build.py            # rebuild ./cocoa.sqlite from the live SDK
+
+Raw-layer only for now; derive.py (the resolved struct layouts) is the next slice.
+Runs on macOS (needs the live Obj-C runtime + the BridgeSupport files). Stdlib only.
+"""
+
+import os
+import sqlite3
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+import derive  # noqa: E402
+import ingest_bridgesupport  # noqa: E402
+import ingest_runtime  # noqa: E402
+
+DB = os.path.join(HERE, "cocoa.sqlite")
+SCHEMA = os.path.join(HERE, "schema.sql")
+
+SUMMARY_TABLES = [
+    "rt_classes", "rt_methods",
+    "bs_structs", "bs_enums", "bs_constants", "bs_functions",
+    "bs_function_args", "bs_classes", "bs_methods", "bs_method_args",
+    "bs_cftypes", "bs_opaques",
+    "structs", "struct_fields",
+]
+
+
+def main() -> None:
+    t0 = time.time()
+    if os.path.exists(DB):
+        os.remove(DB)
+    conn = sqlite3.connect(DB)
+    with open(SCHEMA) as f:
+        conn.executescript(f.read())
+
+    print("BridgeSupport ...")
+    ok, total = ingest_bridgesupport.ingest(conn)
+    print(f"  parsed {ok}/{total} framework files")
+
+    print("Runtime ...")
+    try:
+        loaded, ncls, nmeth = ingest_runtime.ingest(conn)
+        print(f"  loaded {loaded} frameworks -> {ncls} classes, {nmeth} methods")
+    except Exception as e:  # noqa: BLE001 - BridgeSupport alone is still a useful DB
+        print(f"  ! runtime ingest skipped: {e}")
+
+    print("Derive ...")
+    named, anon = derive.derive(conn)
+    print(f"  {named} named structs + {anon} anonymous -> structs / struct_fields")
+
+    print("row counts:")
+    cur = conn.cursor()
+    for t in SUMMARY_TABLES:
+        c = cur.execute(f"SELECT count(*) FROM {t}").fetchone()[0]
+        print(f"  {t:18} {c:>8}")
+
+    conn.commit()
+    conn.close()
+    kb = os.path.getsize(DB) // 1024
+    print(f"\nbuilt {DB}  ({kb} KB)  in {time.time() - t0:.1f}s")
+
+
+if __name__ == "__main__":
+    main()
