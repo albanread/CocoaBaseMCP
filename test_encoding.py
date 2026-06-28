@@ -62,6 +62,15 @@ def check():
     # empty-body struct -> object (consistent with bodyless)
     assert e.parse("{X=}")["k"] == "unknown"
 
+    # name-only nested refs resolve against a registry (the CGRect derive bug)
+    defs = {"CGPoint": e.parse('{CGPoint="x"d"y"d}'), "CGSize": e.parse('{CGSize="w"d"h"d}')}
+    rect = e.resolve_refs(e.parse('{CGRect="origin"{CGPoint}"size"{CGSize}}'), defs)
+    assert e.size_align(rect) == (32, 8)
+    assert e.classify(rect)[0] == "nested"
+    assert [n for (n, _, _) in e.top_fields(rect)] == ["origin", "size"]
+    # an unresolved ref degrades to object (the safe fallback)
+    assert e.classify(e.resolve_refs(e.parse("{X=i{Gone}}"), {}))[0] == "object"
+
     print("encoding.py: all checks passed")
 
 

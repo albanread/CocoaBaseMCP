@@ -70,15 +70,28 @@ def derive(conn) -> tuple[int, int]:
     cur.execute("DELETE FROM structs")
     registered: set[str] = set()
 
-    # 1. named BridgeSupport structs (authoritative member names)
-    n_named = 0
-    for name, type64 in cur.execute(
+    # 1. named BridgeSupport structs (authoritative member names). Some encode
+    #    nested members as name-only refs (CGRect = {CGRect="origin"{CGPoint}…}), so
+    #    first build a name -> Ty registry, then resolve refs against it before
+    #    laying out — otherwise CGRect & friends bail to a degenerate size-0 object.
+    rows = cur.execute(
         "SELECT DISTINCT name, type64 FROM bs_structs WHERE type64 IS NOT NULL"
-    ).fetchall():
+    ).fetchall()
+    defs: dict = {}
+    parsed = []
+    for name, type64 in rows:
         ty = e.parse(type64)
-        if ty["k"] == "struct":
-            _register(cur, ty, type64, registered, fallback=name)
-            n_named += 1
+        if ty["k"] != "struct":
+            continue
+        key = ty.get("name") or name
+        defs.setdefault(key, ty)
+        defs.setdefault(name, ty)
+        parsed.append((name, type64, ty))
+
+    n_named = 0
+    for name, type64, ty in parsed:
+        _register(cur, e.resolve_refs(ty, defs), type64, registered, fallback=name)
+        n_named += 1
 
     # 2. anonymous structs the runtime uses, not already covered by shape
     shapes = {r[0] for r in cur.execute("SELECT DISTINCT shape FROM structs").fetchall()}

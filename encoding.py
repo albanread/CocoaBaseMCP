@@ -113,7 +113,12 @@ class _Parser:
         if self.peek() != "=":
             if self.peek() == close:
                 self.bump()
-            return {"k": "unknown", "ch": openc}  # opaque / bodyless
+            # `{Name}` with no body is a name-only reference to a struct defined
+            # elsewhere (e.g. CGRect's `{CGPoint}`) — resolve_refs() fills it in.
+            # Anonymous `{}` stays unmodelable.
+            if name is not None and close == "}":
+                return {"k": "ref", "name": name}
+            return {"k": "unknown", "ch": openc}
         self.bump()  # =
         fields = self.parse_fields(close)
         if not fields:
@@ -249,8 +254,8 @@ def classify(ty):
         return "object", "contains a union"
     if _has(ty, lambda t: t["k"] == "bitfield"):
         return "object", "contains a bitfield"
-    if _has(ty, lambda t: t["k"] == "unknown"):
-        return "object", "unmodelable field"
+    if _has(ty, lambda t: t["k"] in ("unknown", "ref")):
+        return "object", "unmodelable field"  # an unresolved ref is unmodelable
     if size_align(ty)[0] > SIZE_CAP:
         return "object", "oversize"
     if ty["k"] == "struct":
@@ -279,3 +284,27 @@ def canon(ty):
     if k == "bitfield":
         return f"b{ty['bits']}"
     return "?"
+
+
+def resolve_refs(ty, defs, _seen=None):
+    """Replace name-only struct refs (`{'k':'ref'}`) with their definition from
+    `defs` (name -> Ty), recursively. An unresolved ref (or a cycle, which can't
+    occur for by-value C structs) degrades to `unknown` -> the object tier."""
+    k = ty["k"]
+    if k == "ref":
+        seen = _seen or frozenset()
+        d = defs.get(ty["name"])
+        if d is None or ty["name"] in seen:
+            return {"k": "unknown", "ch": "{"}
+        return resolve_refs(d, defs, seen | {ty["name"]})
+    if k in ("struct", "union"):
+        return {
+            **ty,
+            "fields": [
+                {"name": f.get("name"), "ty": resolve_refs(f["ty"], defs, _seen)}
+                for f in ty["fields"]
+            ],
+        }
+    if k == "array":
+        return {**ty, "elem": resolve_refs(ty["elem"], defs, _seen)}
+    return ty
