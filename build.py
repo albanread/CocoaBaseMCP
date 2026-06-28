@@ -16,6 +16,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import derive  # noqa: E402
+import derive_method_abi  # noqa: E402
 import ingest_bridgesupport  # noqa: E402
 import ingest_runtime  # noqa: E402
 
@@ -27,7 +28,7 @@ SUMMARY_TABLES = [
     "bs_structs", "bs_enums", "bs_constants", "bs_functions",
     "bs_function_args", "bs_classes", "bs_methods", "bs_method_args",
     "bs_cftypes", "bs_opaques",
-    "structs", "struct_fields",
+    "structs", "struct_fields", "method_abi",
 ]
 
 
@@ -53,6 +54,8 @@ def main() -> None:
     print("Derive ...")
     named, anon = derive.derive(conn)
     print(f"  {named} named structs + {anon} anonymous -> structs / struct_fields")
+    n_abi = derive_method_abi.derive(conn)
+    print(f"  {n_abi} methods -> method_abi (per-(class,selector) register classes)")
 
     print("row counts:")
     cur = conn.cursor()

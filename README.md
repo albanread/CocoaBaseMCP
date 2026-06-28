@@ -82,5 +82,12 @@ compilation touches.
   structs / 16,161 fields — member names + byte offsets + tier — with nested structs
   normalized to `struct:NAME` references and a `shape` column to match an anonymous
   runtime return to its named definition. Re-runnable without re-ingesting.
+- **Method ABI — done.** `derive_method_abi.py` classifies all 482k runtime methods
+  into per-`(class,selector)` AAPCS64 register shapes (`method_abi.ret_class` /
+  `arg_classes`: `g` gpr · `f` fp · `h2..h4` HFA · `i1 i2` small int-struct · `b`
+  byref · `s` sret · `v` void) — so a backend reads a send's register layout by point
+  lookup, never parsing an `@encode` string. `frame`→`h4`, `colorWithRed:…`→`f,f,f,f`,
+  `fontWithName:size:`→`g,f`. Re-runnable in ~3s without re-ingesting.
 - **Next: consumers.** Point each compiler's metadata layer at `cocoa.sqlite` via a
   thin `libsqlite3` binding (dlopen by name), replacing its bespoke generated file.
+  (MF66/Objective Forth is first — its send synthesizer queries `method_abi`.)

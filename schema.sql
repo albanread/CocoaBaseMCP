@@ -77,3 +77,16 @@ CREATE TABLE struct_fields (
   PRIMARY KEY (struct, idx)         -- ty: leaf code | '^' | 'struct:NAME' | '[N]ty'
 );
 CREATE INDEX ix_structs_shape ON structs(shape);
+
+-- Per-(class,selector) AAPCS64 register classification of every runtime method,
+-- derived from rt_methods.encoding by derive_method_abi.py — so a backend reads a
+-- send's register shape straight from here instead of parsing an @encode string.
+CREATE TABLE method_abi (
+  class       TEXT NOT NULL,
+  selector    TEXT NOT NULL,
+  is_class    INTEGER NOT NULL,
+  ret_class   TEXT,            -- g f h1..h4 i1 i2 s v ?  (see derive_method_abi.py)
+  arg_classes TEXT,            -- comma-separated tokens per arg, '' = no args
+  PRIMARY KEY (class, selector, is_class)
+) WITHOUT ROWID;
+CREATE INDEX ix_method_abi_sel ON method_abi(selector);
