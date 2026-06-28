@@ -71,6 +71,17 @@ def check():
     # an unresolved ref degrades to object (the safe fallback)
     assert e.classify(e.resolve_refs(e.parse("{X=i{Gone}}"), {}))[0] == "object"
 
+    # @?/@"Class" are ONE pointer leaf, not split (the block / typed-object bug)
+    blk = e.parse("{B=@?i}")
+    assert len(blk["fields"]) == 2 and e.size_align(blk) == (16, 8)   # ptr@0, i32@8
+    typ = e.parse('{S=@"NSString"i}')
+    assert len(typ["fields"]) == 2
+    assert typ["fields"][0]["ty"].get("cls") == "NSString"            # class captured
+    assert len(e.parse('{T=@"NSView"@"NSColor"d}')["fields"]) == 3    # id, id, double
+    # a block with an inline signature is still one leaf
+    assert e.parse('{H=@?<v@?@"NSError">i}')["fields"][0]["ty"]["s"] == "Ptr"
+    assert len(e.parse('{H=@?<v@?@"NSError">i}')["fields"]) == 2
+
     print("encoding.py: all checks passed")
 
 

@@ -94,10 +94,41 @@ class _Parser:
         if c == "b":
             self.bump()
             return {"k": "bitfield", "bits": self.number()}
+        if c == "@":
+            return self._object()
         if c is None:
             return {"k": "unknown", "ch": ""}
         self.bump()
         return _scalar(c)
+
+    def _object(self):
+        # `@`=id, `@?`=block, `@"Class"`/`@"<Proto>"`=typed object. All are one
+        # 8-byte pointer leaf — without this they split (`@?` -> ptr + a stray `?`
+        # leaf; `@"NSString"` -> ptr + the class name eaten as the next field name).
+        self.bump()  # @
+        cls = None
+        nxt = self.peek()
+        if nxt == "?":  # block
+            self.bump()
+            if self.peek() == "<":  # inline block signature @?<...>
+                self._skip_balanced("<", ">")
+        elif nxt == '"':  # typed object — capture the class for typed-return work
+            cls = self.quoted()
+        leaf = {"k": "scalar", "s": "Ptr"}
+        if cls:
+            leaf["cls"] = cls
+        return leaf
+
+    def _skip_balanced(self, op, cl):
+        depth = 0
+        while (c := self.peek()) is not None:
+            self.bump()
+            if c == op:
+                depth += 1
+            elif c == cl:
+                depth -= 1
+                if depth == 0:
+                    break
 
     def parse_array(self):
         self.bump()  # [
