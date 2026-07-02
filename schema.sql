@@ -60,6 +60,23 @@ CREATE INDEX ix_bs_methods_sel    ON bs_methods(selector);
 CREATE INDEX ix_bs_enums_name     ON bs_enums(name);
 CREATE INDEX ix_bs_constants_name ON bs_constants(name);
 
+-- ========================================================= RAW: POSIX/libc
+-- BridgeSupport has no libc coverage (it's a Cocoa-bridging format, never
+-- meant for plain C) so a curated POSIX/BSD systems-programming surface
+-- (ingest_posix.py) is ingested separately, straight from clang's AST over
+-- the live SDK headers — not hand-typed, not from BridgeSupport.
+CREATE TABLE posix_functions (
+  name      TEXT PRIMARY KEY,
+  header    TEXT,      -- canonical header, e.g. 'unistd.h' (curation, not a clang fact)
+  ret_type  TEXT,       -- best-effort C return type, e.g. 'ssize_t' (see ingest_posix.py)
+  qualtype  TEXT,       -- the full function type exactly as clang reports it
+  variadic  INTEGER
+);
+CREATE TABLE posix_function_args (
+  name  TEXT, idx INTEGER, type TEXT,
+  PRIMARY KEY (name, idx)
+) WITHOUT ROWID;
+
 -- ================================================================ DERIVED layer
 -- Populated by derive.py (next slice) from the raw encodings. The resolved struct
 -- layouts every compiler shares — member names, byte offsets, ABI tier — so no
@@ -90,3 +107,12 @@ CREATE TABLE method_abi (
   PRIMARY KEY (class, selector, is_class)
 ) WITHOUT ROWID;
 CREATE INDEX ix_method_abi_sel ON method_abi(selector);
+
+-- AAPCS64 register classification of every posix_functions row, derived by
+-- derive_posix_abi.py. Same token vocabulary as method_abi (g/f/i1/i2/v/?)
+-- so a consumer treats a libc call and a Cocoa send uniformly.
+CREATE TABLE posix_function_abi (
+  name        TEXT PRIMARY KEY,
+  ret_class   TEXT,
+  arg_classes TEXT
+);

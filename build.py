@@ -17,7 +17,9 @@ sys.path.insert(0, HERE)
 
 import derive  # noqa: E402
 import derive_method_abi  # noqa: E402
+import derive_posix_abi  # noqa: E402
 import ingest_bridgesupport  # noqa: E402
+import ingest_posix  # noqa: E402
 import ingest_runtime  # noqa: E402
 
 DB = os.path.join(HERE, "cocoa.sqlite")
@@ -28,6 +30,7 @@ SUMMARY_TABLES = [
     "bs_structs", "bs_enums", "bs_constants", "bs_functions",
     "bs_function_args", "bs_classes", "bs_methods", "bs_method_args",
     "bs_cftypes", "bs_opaques",
+    "posix_functions", "posix_function_args", "posix_function_abi",
     "structs", "struct_fields", "method_abi",
 ]
 
@@ -51,11 +54,20 @@ def main() -> None:
     except Exception as e:  # noqa: BLE001 - BridgeSupport alone is still a useful DB
         print(f"  ! runtime ingest skipped: {e}")
 
+    print("POSIX/libc (clang AST over the SDK headers) ...")
+    try:
+        found, targeted, nargs = ingest_posix.ingest(conn)
+        print(f"  {found}/{targeted} curated functions -> posix_functions ({nargs} arg rows)")
+    except Exception as e:  # noqa: BLE001 - the rest of the DB is still useful without it
+        print(f"  ! POSIX ingest skipped: {e}")
+
     print("Derive ...")
     named, anon = derive.derive(conn)
     print(f"  {named} named structs + {anon} anonymous -> structs / struct_fields")
     n_abi = derive_method_abi.derive(conn)
     print(f"  {n_abi} methods -> method_abi (per-(class,selector) register classes)")
+    n_posix_abi = derive_posix_abi.derive(conn)
+    print(f"  {n_posix_abi} POSIX functions -> posix_function_abi (register classes)")
 
     print("row counts:")
     cur = conn.cursor()
