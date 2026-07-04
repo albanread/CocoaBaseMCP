@@ -1,0 +1,114 @@
+{
+  "$schema": "https://a2a-protocol.org/schema/agent-card.json",
+  "name": "cocoa-data",
+  "description": "Read-only query agent over cocoa.sqlite: a SQLite mirror of the macOS Objective-C runtime (classes, methods, resolved struct layouts) plus a curated POSIX/BSD libc surface, both with AAPCS64 ABI register classification.",
+  "version": "0.1.0",
+  "url": "stdio://cocoa-mcp",
+  "preferredTransport": "MCP",
+  "provider": {
+    "organization": "cocoa_data",
+    "url": "https://github.com/"
+  },
+  "documentationUrl": "./README.md",
+  "capabilities": {
+    "streaming": false,
+    "pushNotifications": false,
+    "stateTransitionHistory": false
+  },
+  "defaultInputModes": ["text/plain", "application/json"],
+  "defaultOutputModes": ["application/json"],
+  "skills": [
+    {
+      "id": "class-lookup",
+      "name": "Objective-C class lookup",
+      "description": "Look up a class's direct superclass or full superclass chain.",
+      "tags": ["objective-c", "runtime", "cocoa"],
+      "examples": [
+        "What does NSAttributedString inherit from?",
+        "Give me the full superclass chain for NSView."
+      ]
+    },
+    {
+      "id": "method-lookup",
+      "name": "Objective-C method / selector lookup",
+      "description": "List every method on a class, or every class that responds to a given selector, with the raw @encode type signature.",
+      "tags": ["objective-c", "runtime", "selector"],
+      "examples": [
+        "What methods does NSColor implement?",
+        "Which classes respond to the selector 'frame'?"
+      ]
+    },
+    {
+      "id": "struct-layout",
+      "name": "Resolved C struct layout",
+      "description": "Get member names, byte offsets, size, alignment and tier (flat/nested/object) for a named C struct used across Cocoa/CoreFoundation frameworks.",
+      "tags": ["struct", "abi", "layout"],
+      "examples": [
+        "What are the fields and offsets of CGRect?",
+        "Show me the layout of CMTime."
+      ]
+    },
+    {
+      "id": "posix-function-lookup",
+      "name": "POSIX/BSD libc function lookup",
+      "description": "Get a curated POSIX/BSD systems-programming function's header, return type, argument types, and variadic flag; list functions by header.",
+      "tags": ["posix", "bsd", "libc"],
+      "examples": [
+        "What's the signature of mmap?",
+        "List every function declared in unistd.h."
+      ]
+    },
+    {
+      "id": "abi-classification",
+      "name": "AAPCS64 ABI register classification",
+      "description": "Get the per-argument/return register class (gpr/fp/HFA/small-struct/sret/byref/void) for an Objective-C method send or a POSIX function call, for backends synthesizing native calls on arm64.",
+      "tags": ["abi", "aapcs64", "arm64", "codegen"],
+      "examples": [
+        "What's the ABI classification for colorWithRed:green:blue:alpha: on NSColor?",
+        "What register classes does mmap use for its arguments?"
+      ]
+    },
+    {
+      "id": "search",
+      "name": "Cross-surface substring search",
+      "description": "Search across classes, selectors, structs, POSIX functions, and BridgeSupport enum constants when the exact name isn't known.",
+      "tags": ["search"],
+      "examples": ["Search for anything matching 'NSColor'."]
+    }
+  ],
+  "interfaces": {
+    "mcp": {
+      "description": "Primary interface. Launch the stdio MCP server and call its tools directly.",
+      "command": "cocoa-mcp",
+      "cwd": "rust",
+      "env": {
+        "COCOA_DATA_DB": "../cocoa.sqlite"
+      },
+      "tools": [
+        "get_class",
+        "get_superclass_chain",
+        "list_methods_for_class",
+        "find_classes_for_selector",
+        "get_struct",
+        "get_posix_function",
+        "list_posix_functions",
+        "get_method_abi",
+        "search",
+        "stats"
+      ]
+    },
+    "cli": {
+      "description": "Equivalent functionality via a scriptable command-line tool, for shell/CI use instead of MCP.",
+      "command": "ccq",
+      "examples": [
+        "ccq class NSString --chain",
+        "ccq method frame --class NSView",
+        "ccq struct CGRect",
+        "ccq posix mmap",
+        "ccq abi method NSColor colorWithRed:green:blue:alpha: --class-method",
+        "ccq search NSColor --limit 10",
+        "ccq stats"
+      ]
+    }
+  }
+}

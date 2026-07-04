@@ -1,0 +1,16 @@
+[package]
+name = "cocoa-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "ccq"
+path = "src/main.rs"
+
+[dependencies]
+cocoa-core = { path = "../cocoa-core" }
+clap = { version = "4", features = ["derive"] }
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true

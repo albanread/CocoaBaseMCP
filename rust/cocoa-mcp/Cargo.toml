@@ -1,0 +1,19 @@
+[package]
+name = "cocoa-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "cocoa-mcp"
+path = "src/main.rs"
+
+[dependencies]
+cocoa-core = { path = "../cocoa-core" }
+rmcp = { version = "2.1.0", features = ["server", "transport-io"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-std"] }
+serde.workspace = true
+serde_json.workspace = true
+schemars = "1"
+anyhow.workspace = true
+rusqlite.workspace = true

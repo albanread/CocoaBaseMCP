@@ -4,3 +4,6 @@ cocoa.sqlite-*
 *.sql.dump
 __pycache__/
 *.pyc
+
+# Rust build artifacts
+rust/target/
