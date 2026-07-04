@@ -20,6 +20,8 @@ FRAMEWORKS = [
     "/System/Library/Frameworks/CoreImage.framework/CoreImage",
     "/System/Library/Frameworks/AVFoundation.framework/AVFoundation",
     "/System/Library/Frameworks/CoreMedia.framework/CoreMedia",
+    "/System/Library/Frameworks/WebKit.framework/WebKit",
+    "/System/Library/Frameworks/JavaScriptCore.framework/JavaScriptCore",
 ]
 
 

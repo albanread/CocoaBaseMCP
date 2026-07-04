@@ -137,14 +137,18 @@ of shelling out:
 
 ## Status
 
-- **Raw layer — done.** 26k classes, 482k method encodings, 2.8k named structs,
-  48k enums, 12k constants/functions, … built in ~2s.
+- **Raw layer — done.** 29k classes, 522k method encodings, 2.8k named structs,
+  48k enums, 12k constants/functions, … built in ~7s. `ingest_runtime.py` dlopens
+  Foundation, AppKit, CoreGraphics, QuartzCore, CoreImage, AVFoundation, CoreMedia,
+  **WebKit, and JavaScriptCore** before enumerating — a framework absent from this
+  list simply never registers its classes (e.g. `WKWebView` was missing until
+  WebKit was added); extend `FRAMEWORKS` in `ingest_runtime.py` for wider coverage.
 - **Derived layer — done.** `encoding.py` ports MacModula2's `@encode` layout
-  parser + ABI/tier classifier (with `test_encoding.py`); `derive.py` resolves 2,190
-  structs / 16,161 fields — member names + byte offsets + tier — with nested structs
-  normalized to `struct:NAME` references and a `shape` column to match an anonymous
-  runtime return to its named definition. Re-runnable without re-ingesting.
-- **Method ABI — done.** `derive_method_abi.py` classifies all 482k runtime methods
+  parser + ABI/tier classifier (with `test_encoding.py`); `derive.py` resolves
+  named + anonymous structs — member names + byte offsets + tier — with nested
+  structs normalized to `struct:NAME` references and a `shape` column to match an
+  anonymous runtime return to its named definition. Re-runnable without re-ingesting.
+- **Method ABI — done.** `derive_method_abi.py` classifies all runtime methods
   into per-`(class,selector)` AAPCS64 register shapes (`method_abi.ret_class` /
   `arg_classes`: `g` gpr · `f` fp · `h2..h4` HFA · `i1 i2` small int-struct · `b`
   byref · `s` sret · `v` void) — so a backend reads a send's register layout by point
