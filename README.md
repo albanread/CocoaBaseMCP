@@ -38,9 +38,13 @@ the derivation logic changes. The OS is read exactly once per build.
 | `ingest_runtime.py` | walk libobjc via `ctypes` → `rt_classes` / `rt_methods` |
 | `build.py` | apply schema, run both ingests, print a summary |
 | `derive.py` | *(next)* resolve struct layouts into `structs` / `struct_fields` |
+| `rust/` | `ccq` CLI + `cocoa-mcp` MCP server — query the database without writing SQL |
+| `agents/cocoa-data.agent.json` | A2A agent card for `cocoa-mcp` |
+| `.claude/agents/cocoa-data.md` | Claude Code subagent that queries via `ccq` / `cocoa-mcp` |
 
 Pure Python stdlib — no pip, no network. macOS only (needs the live runtime + the
-BridgeSupport files).
+BridgeSupport files). The Rust tools in `rust/` are a separate, ordinary Cargo
+workspace with normal crates.io dependencies.
 
 ## Build
 
@@ -73,6 +77,64 @@ A compiler consumes it by binding `libsqlite3` (dlopen by name, like the runtime
 FFI) and running indexed point lookups on demand — only the rows a given
 compilation touches.
 
+## Rust tools: `ccq` CLI + `cocoa-mcp` MCP server
+
+`rust/` is a Cargo workspace with three crates built around the same query
+surface, so nothing needs to hand-roll SQL to use this database:
+
+| crate | what |
+|---|---|
+| `cocoa-core` | the query layer — typed lookups over `rt_*` / `bs_*` / `structs` / `posix_*` / `*_abi`, shared by both binaries |
+| `cocoa-cli` (`ccq`) | a JSON-emitting command-line tool over `cocoa-core` |
+| `cocoa-mcp` | an MCP server (stdio transport) exposing the same lookups as tools for an agent to call directly |
+
+```sh
+cd rust
+cargo build --release
+export COCOA_DATA_DB=../cocoa.sqlite   # or run from repo root; ./cocoa.sqlite is found automatically
+```
+
+### `ccq` — command line
+
+```sh
+ccq class NSAttributedString --chain           # superclass chain
+ccq method frame --class NSView                # who responds to a selector
+ccq struct CGRect                               # member names + byte offsets
+ccq posix mmap                                  # libc signature + ABI classes
+ccq abi method NSColor colorWithRed:green:blue:alpha: --class-method
+ccq search NSColor --limit 10                   # classes/selectors/structs/posix/enums
+ccq stats                                       # row counts, sanity check
+```
+
+Every subcommand prints JSON, so it composes with `jq` in scripts or CI.
+
+### `cocoa-mcp` — MCP server
+
+Same lookups, exposed as MCP tools (`get_class`, `get_superclass_chain`,
+`list_methods_for_class`, `find_classes_for_selector`, `get_struct`,
+`get_posix_function`, `list_posix_functions`, `get_method_abi`, `search`,
+`stats`) over stdio, for an agent/IDE that speaks MCP to call directly instead
+of shelling out:
+
+```json
+{
+  "mcpServers": {
+    "cocoa-data": {
+      "command": "/path/to/rust/target/release/cocoa-mcp",
+      "env": { "COCOA_DATA_DB": "/path/to/cocoa_data/cocoa.sqlite" }
+    }
+  }
+}
+```
+
+### Agent cards
+
+- [`agents/cocoa-data.agent.json`](agents/cocoa-data.agent.json) — an A2A-style
+  agent card describing `cocoa-mcp`'s skills, for agent-to-agent discovery.
+- [`.claude/agents/cocoa-data.md`](.claude/agents/cocoa-data.md) — a Claude
+  Code subagent that answers Cocoa/POSIX/ABI questions by calling `ccq` (or the
+  MCP server, when already connected) instead of guessing from training data.
+
 ## Status
 
 - **Raw layer — done.** 26k classes, 482k method encodings, 2.8k named structs,
@@ -88,6 +150,11 @@ compilation touches.
   byref · `s` sret · `v` void) — so a backend reads a send's register layout by point
   lookup, never parsing an `@encode` string. `frame`→`h4`, `colorWithRed:…`→`f,f,f,f`,
   `fontWithName:size:`→`g,f`. Re-runnable in ~3s without re-ingesting.
-- **Next: consumers.** Point each compiler's metadata layer at `cocoa.sqlite` via a
-  thin `libsqlite3` binding (dlopen by name), replacing its bespoke generated file.
-  (MF66/Objective Forth is first — its send synthesizer queries `method_abi`.)
+- **Rust consumer — done.** `rust/` (`cocoa-core` + `ccq` CLI + `cocoa-mcp` MCP
+  server) queries the full surface — classes, methods, struct layouts, POSIX/BSD
+  functions, both ABI tables — via `rusqlite`, with an A2A agent card and a
+  Claude Code subagent on top.
+- **Next: compiler consumers.** Point each compiler's metadata layer at
+  `cocoa.sqlite` via a thin `libsqlite3` binding (dlopen by name), replacing its
+  bespoke generated file. (MF66/Objective Forth is first — its send synthesizer
+  queries `method_abi`.)
