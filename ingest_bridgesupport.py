@@ -7,6 +7,8 @@ lost. ElementTree un-escapes `&quot;` automatically, so a stored type64 like
 `{CMTime="value"q...}` already carries real quotes for the layout parser.
 """
 
+from __future__ import annotations
+
 import glob
 import json
 import os
