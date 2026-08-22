@@ -73,6 +73,10 @@ struct MethodAbiRequest {
     /// True for a class (metaclass) method, false for an instance method.
     #[serde(default)]
     is_class_method: bool,
+    /// "arm64" (AAPCS64), "x64" (System V AMD64), or "both". Defaults to both —
+    /// the two ABIs disagree for thousands of sends, so ask for one only when
+    /// you know which you are generating code for.
+    arch: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -172,7 +176,8 @@ impl CocoaDataServer {
     }
 
     #[tool(description = "Get a POSIX/BSD libc function's signature: header, \
-        return type, argument types, variadic flag, and AAPCS64 ABI register classes.")]
+        return type, argument types, variadic flag, and ABI register classes for \
+        both arm64 (ret_class/arg_classes) and x86_64 (ret_class_x64/arg_classes_x64).")]
     async fn get_posix_function(
         &self,
         Parameters(req): Parameters<PosixFunctionRequest>,
@@ -198,17 +203,40 @@ impl CocoaDataServer {
         }
     }
 
-    #[tool(description = "Get the AAPCS64 register classification (ret_class / \
-        arg_classes: g=gpr, f=fp, h1..h4=HFA, i1/i2=small int struct, s=sret, \
-        b=byref, v=void) for one Objective-C (class, selector) method send.")]
+    #[tool(description = "Get the register classification of one Objective-C \
+        (class, selector) method send, for arm64, x86_64, or both (the `arch` \
+        argument; both by default). arm64/AAPCS64 tokens: g=gpr, f=fp, h1..h4=HFA, \
+        i1/i2=small int struct, s=sret, b=byref, v=void. x64/System V tokens are \
+        per-eightbyte: g=one INTEGER eightbyte, f=one SSE eightbyte, gg/gf/fg/ff=two \
+        eightbytes in order, x=x87 long double, s=MEMORY return (hidden pointer in \
+        rdi), m=MEMORY argument (copied to the stack), v=void. Each answer also \
+        names the msgsend entry point the send must use — x86_64 needs \
+        objc_msgSend_stret for an s return and objc_msgSend_fpret for an x return, \
+        where arm64 always uses plain objc_msgSend.")]
     async fn get_method_abi(
         &self,
         Parameters(req): Parameters<MethodAbiRequest>,
     ) -> Result<CallToolResult, McpError> {
         let conn = self.db.lock().unwrap();
-        match cocoa_core::method_abi(&conn, &req.class, &req.selector, req.is_class_method) {
+        let arch = req.arch.as_deref().unwrap_or("both");
+        let missing = format!("{}::{}", req.class, req.selector);
+        if arch.eq_ignore_ascii_case("both") {
+            return match cocoa_core::method_abi_all(
+                &conn, &req.class, &req.selector, req.is_class_method,
+            ) {
+                Ok(rows) if rows.is_empty() => not_found(&missing),
+                Ok(rows) => ok_json(&rows),
+                Err(e) => Err(McpError::internal_error(e.to_string(), None)),
+            };
+        }
+        let Some(a) = cocoa_core::Arch::parse(arch) else {
+            return Ok(CallToolResult::error(vec![ContentBlock::text(format!(
+                "unknown arch {arch:?}: want arm64, x64, or both"
+            ))]));
+        };
+        match cocoa_core::method_abi(&conn, &req.class, &req.selector, req.is_class_method, a) {
             Ok(Some(m)) => ok_json(&m),
-            Ok(None) => not_found(&format!("{}::{}", req.class, req.selector)),
+            Ok(None) => not_found(&missing),
             Err(e) => Err(McpError::internal_error(e.to_string(), None)),
         }
     }
@@ -246,9 +274,12 @@ impl ServerHandler for CocoaDataServer {
             .with_instructions(
                 "Query cocoa_data: a SQLite mirror of the macOS Objective-C runtime \
                  (classes, methods, resolved struct layouts) plus a curated POSIX/BSD \
-                 libc surface, both with AAPCS64 ABI register classification. Start with \
-                 `search` if you don't know the exact name; otherwise use the specific \
-                 get_/list_ tools.",
+                 libc surface, both classified for two ABIs: arm64/AAPCS64 and \
+                 x86_64/System V. They genuinely disagree — an NSRect return is four \
+                 float registers on arm64 but an sret through objc_msgSend_stret on \
+                 x86_64 — so never carry an answer from one arch over to the other. \
+                 Start with `search` if you don't know the exact name; otherwise use \
+                 the specific get_/list_ tools.",
             )
     }
 }

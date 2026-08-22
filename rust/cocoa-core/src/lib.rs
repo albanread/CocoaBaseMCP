@@ -36,6 +36,40 @@ pub fn open(explicit: Option<&str>) -> Result<Connection> {
     Ok(conn)
 }
 
+// ------------------------------------------------------------------- Arch
+
+/// Which ABI a register classification speaks for. Darwin's two 64-bit targets
+/// disagree for roughly 16k of the mirrored methods — most visibly a >16-byte
+/// struct return, which AAPCS64 may still hand back in registers (an HFA like
+/// `NSRect` uses v0-v3) while System V always makes it MEMORY — so every ABI
+/// answer names its arch rather than leaving it implied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Arch {
+    Arm64,
+    X64,
+}
+
+impl Arch {
+    pub const ALL: [Arch; 2] = [Arch::Arm64, Arch::X64];
+
+    /// Accepts the usual spellings; `None` for anything else.
+    pub fn parse(s: &str) -> Option<Arch> {
+        match s.to_ascii_lowercase().as_str() {
+            "arm64" | "aarch64" | "aapcs64" => Some(Arch::Arm64),
+            "x64" | "x86_64" | "x86-64" | "amd64" | "sysv" => Some(Arch::X64),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Arch::Arm64 => "arm64",
+            Arch::X64 => "x64",
+        }
+    }
+}
+
 // ---------------------------------------------------------------- Obj-C runtime
 
 #[derive(Debug, Serialize)]
@@ -122,11 +156,17 @@ pub fn classes_for_selector(conn: &Connection, selector: &str) -> Result<Vec<Met
 
 #[derive(Debug, Serialize)]
 pub struct MethodAbi {
+    pub arch: Arch,
     pub class: String,
     pub selector: String,
     pub is_class: bool,
     pub ret_class: Option<String>,
     pub arg_classes: Option<String>,
+    /// Which objc_msgSend entry point a send with this return class must go
+    /// through. arm64 has exactly one — plain `objc_msgSend`, with any indirect
+    /// result carried in x8 — while x86_64 splits it into `objc_msgSend_stret`
+    /// for a MEMORY return and `objc_msgSend_fpret` for `long double`.
+    pub msgsend: Option<String>,
 }
 
 pub fn method_abi(
@@ -134,23 +174,52 @@ pub fn method_abi(
     class: &str,
     selector: &str,
     is_class: bool,
+    arch: Arch,
 ) -> Result<Option<MethodAbi>> {
-    conn.query_row(
-        "SELECT class, selector, is_class, ret_class, arg_classes FROM method_abi
-         WHERE class = ?1 AND selector = ?2 AND is_class = ?3",
-        rusqlite::params![class, selector, is_class as i64],
-        |r| {
-            Ok(MethodAbi {
-                class: r.get(0)?,
-                selector: r.get(1)?,
-                is_class: r.get::<_, i64>(2)? != 0,
-                ret_class: r.get(3)?,
-                arg_classes: r.get(4)?,
-            })
-        },
-    )
+    let sql = match arch {
+        Arch::Arm64 => {
+            "SELECT class, selector, is_class, ret_class, arg_classes, NULL FROM method_abi
+             WHERE class = ?1 AND selector = ?2 AND is_class = ?3"
+        }
+        Arch::X64 => {
+            "SELECT class, selector, is_class, ret_class, arg_classes, msgsend FROM method_abi_x64
+             WHERE class = ?1 AND selector = ?2 AND is_class = ?3"
+        }
+    };
+    conn.query_row(sql, rusqlite::params![class, selector, is_class as i64], |r| {
+        Ok(MethodAbi {
+            arch,
+            class: r.get(0)?,
+            selector: r.get(1)?,
+            is_class: r.get::<_, i64>(2)? != 0,
+            ret_class: r.get(3)?,
+            arg_classes: r.get(4)?,
+            msgsend: match arch {
+                // not a per-method fact on arm64 — there is only the one entry point
+                Arch::Arm64 => Some("objc_msgSend".to_string()),
+                Arch::X64 => r.get(5)?,
+            },
+        })
+    })
     .map(Some)
     .or_else(|e| if e == rusqlite::Error::QueryReturnedNoRows { Ok(None) } else { Err(e.into()) })
+}
+
+/// The same send classified for every arch, so a caller comparing the two (or
+/// unsure which it is targeting) doesn't have to ask twice.
+pub fn method_abi_all(
+    conn: &Connection,
+    class: &str,
+    selector: &str,
+    is_class: bool,
+) -> Result<Vec<MethodAbi>> {
+    let mut out = Vec::new();
+    for arch in Arch::ALL {
+        if let Some(m) = method_abi(conn, class, selector, is_class, arch)? {
+            out.push(m);
+        }
+    }
+    Ok(out)
 }
 
 // ------------------------------------------------------------------ Structs
@@ -226,8 +295,12 @@ pub struct PosixFunction {
     pub qualtype: Option<String>,
     pub variadic: bool,
     pub args: Vec<PosixArg>,
+    /// AAPCS64 (arm64) register classes — the historical, unqualified pair.
     pub ret_class: Option<String>,
     pub arg_classes: Option<String>,
+    /// System V AMD64 (x86_64) register classes for the same signature.
+    pub ret_class_x64: Option<String>,
+    pub arg_classes_x64: Option<String>,
 }
 
 pub fn get_posix_function(conn: &Connection, name: &str) -> Result<Option<PosixFunction>> {
@@ -256,13 +329,16 @@ pub fn get_posix_function(conn: &Connection, name: &str) -> Result<Option<PosixF
         .query_map([&name], |r| Ok(PosixArg { idx: r.get(0)?, ty: r.get(1)? }))?
         .collect::<Result<Vec<_>, _>>()?;
 
-    let (ret_class, arg_classes) = conn
-        .query_row(
-            "SELECT ret_class, arg_classes FROM posix_function_abi WHERE name = ?1",
+    let abi = |table: &str| {
+        conn.query_row(
+            &format!("SELECT ret_class, arg_classes FROM {table} WHERE name = ?1"),
             [&name],
             |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?)),
         )
-        .unwrap_or((None, None));
+        .unwrap_or((None, None))
+    };
+    let (ret_class, arg_classes) = abi("posix_function_abi");
+    let (ret_class_x64, arg_classes_x64) = abi("posix_function_abi_x64");
 
     Ok(Some(PosixFunction {
         name,
@@ -273,6 +349,8 @@ pub fn get_posix_function(conn: &Connection, name: &str) -> Result<Option<PosixF
         args,
         ret_class,
         arg_classes,
+        ret_class_x64,
+        arg_classes_x64,
     }))
 }
 
@@ -372,6 +450,8 @@ pub struct Stats {
     pub posix_functions: i64,
     pub method_abi_rows: i64,
     pub posix_function_abi_rows: i64,
+    pub method_abi_x64_rows: i64,
+    pub posix_function_abi_x64_rows: i64,
 }
 
 pub fn stats(conn: &Connection) -> Result<Stats> {
@@ -383,5 +463,7 @@ pub fn stats(conn: &Connection) -> Result<Stats> {
         posix_functions: count("SELECT COUNT(*) FROM posix_functions")?,
         method_abi_rows: count("SELECT COUNT(*) FROM method_abi")?,
         posix_function_abi_rows: count("SELECT COUNT(*) FROM posix_function_abi")?,
+        method_abi_x64_rows: count("SELECT COUNT(*) FROM method_abi_x64")?,
+        posix_function_abi_x64_rows: count("SELECT COUNT(*) FROM posix_function_abi_x64")?,
     })
 }

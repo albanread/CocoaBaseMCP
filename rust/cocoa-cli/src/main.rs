@@ -26,7 +26,7 @@ enum Cmd {
     Struct { name: String },
     /// Look up a POSIX/BSD libc function: signature, args, ABI classes.
     Posix(PosixArgs),
-    /// Look up AAPCS64 ABI register classification.
+    /// Look up ABI register classification (arm64/AAPCS64, x64/System V, or both).
     Abi {
         #[command(subcommand)]
         target: AbiCmd,
@@ -71,8 +71,17 @@ struct PosixArgs {
 #[derive(Subcommand)]
 enum AbiCmd {
     /// ABI for an Obj-C method: `ccq abi method NSString stringWithFormat: --class-method`
-    Method { class: String, selector: String, #[arg(long)]class_method: bool },
-    /// ABI for a POSIX/libc function.
+    Method {
+        class: String,
+        selector: String,
+        #[arg(long)]
+        class_method: bool,
+        /// arm64 | x64 | both. Defaults to both: the two ABIs disagree for ~16k
+        /// methods, so picking one silently is how a backend gets it wrong.
+        #[arg(long, default_value = "both")]
+        arch: String,
+    },
+    /// ABI for a POSIX/libc function (prints both arm64 and x64 classes).
     Posix { name: String },
 }
 
@@ -125,16 +134,28 @@ fn main() -> Result<()> {
             }
         }
         Cmd::Abi { target } => match target {
-            AbiCmd::Method { class, selector, class_method } => {
-                match cocoa_core::method_abi(&conn, &class, &selector, class_method)? {
-                    None => anyhow::bail!("no ABI row for {class} {selector} (is_class={class_method})"),
-                    Some(m) => print_json(&m)?,
+            AbiCmd::Method { class, selector, class_method, arch } => {
+                if arch.eq_ignore_ascii_case("both") {
+                    let rows = cocoa_core::method_abi_all(&conn, &class, &selector, class_method)?;
+                    if rows.is_empty() {
+                        anyhow::bail!("no ABI row for {class} {selector} (is_class={class_method})");
+                    }
+                    print_json(&rows)?;
+                } else {
+                    let a = cocoa_core::Arch::parse(&arch)
+                        .with_context(|| format!("unknown --arch {arch:?} (want arm64, x64, or both)"))?;
+                    match cocoa_core::method_abi(&conn, &class, &selector, class_method, a)? {
+                        None => anyhow::bail!("no ABI row for {class} {selector} (is_class={class_method})"),
+                        Some(m) => print_json(&m)?,
+                    }
                 }
             }
             AbiCmd::Posix { name } => match cocoa_core::get_posix_function(&conn, &name)? {
                 None => anyhow::bail!("no such posix function: {name}"),
                 Some(f) => print_json(&serde_json::json!({
-                    "name": f.name, "ret_class": f.ret_class, "arg_classes": f.arg_classes
+                    "name": f.name,
+                    "arm64": { "ret_class": f.ret_class, "arg_classes": f.arg_classes },
+                    "x64": { "ret_class": f.ret_class_x64, "arg_classes": f.arg_classes_x64 },
                 }))?,
             },
         },
