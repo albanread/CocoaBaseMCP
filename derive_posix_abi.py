@@ -48,12 +48,18 @@ KNOWN_STRUCT_RETURNS = {
 }
 
 
-def _classify_type(t: str) -> str:
+def normalize(t: str) -> str:
+    """Strip qualifiers/nullability that don't affect ABI classification. Shared
+    with derive_posix_abi_x64.py — the spelling of a C type is arch-independent
+    even where its register class isn't."""
     t = t.strip()
-    # Strip leading qualifiers/storage that don't affect classification.
     for kw in ("const ", "restrict ", "volatile ", "_Nullable", "_Nonnull", "restrict"):
         t = t.replace(kw, "")
-    t = t.strip()
+    return t.strip()
+
+
+def _classify_type(t: str) -> str:
+    t = normalize(t)
     if t in ("void",):
         return "v"
     if t.endswith("*"):

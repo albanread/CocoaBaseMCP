@@ -17,7 +17,9 @@ sys.path.insert(0, HERE)
 
 import derive  # noqa: E402
 import derive_method_abi  # noqa: E402
+import derive_method_abi_x64  # noqa: E402
 import derive_posix_abi  # noqa: E402
+import derive_posix_abi_x64  # noqa: E402
 import ingest_bridgesupport  # noqa: E402
 import ingest_posix  # noqa: E402
 import ingest_runtime  # noqa: E402
@@ -31,7 +33,8 @@ SUMMARY_TABLES = [
     "bs_function_args", "bs_classes", "bs_methods", "bs_method_args",
     "bs_cftypes", "bs_opaques",
     "posix_functions", "posix_function_args", "posix_function_abi",
-    "structs", "struct_fields", "method_abi",
+    "structs", "struct_fields", "method_abi", "method_abi_x64",
+    "posix_function_abi_x64",
 ]
 
 
@@ -68,6 +71,10 @@ def main() -> None:
     print(f"  {n_abi} methods -> method_abi (per-(class,selector) register classes)")
     n_posix_abi = derive_posix_abi.derive(conn)
     print(f"  {n_posix_abi} POSIX functions -> posix_function_abi (register classes)")
+    n_abi_x64 = derive_method_abi_x64.derive(conn)
+    print(f"  {n_abi_x64} methods -> method_abi_x64 (System V AMD64 classes + msgSend variant)")
+    n_posix_abi_x64 = derive_posix_abi_x64.derive(conn)
+    print(f"  {n_posix_abi_x64} POSIX functions -> posix_function_abi_x64 (register classes)")
 
     print("row counts:")
     cur = conn.cursor()

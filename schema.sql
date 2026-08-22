@@ -95,9 +95,13 @@ CREATE TABLE struct_fields (
 );
 CREATE INDEX ix_structs_shape ON structs(shape);
 
--- Per-(class,selector) AAPCS64 register classification of every runtime method,
--- derived from rt_methods.encoding by derive_method_abi.py — so a backend reads a
--- send's register shape straight from here instead of parsing an @encode string.
+-- Per-(class,selector) AAPCS64 (arm64) register classification of every runtime
+-- method, derived from rt_methods.encoding by derive_method_abi.py — so a backend
+-- reads a send's register shape straight from here instead of parsing an @encode
+-- string. `method_abi_x64` below is the same idea under System V AMD64; the two
+-- ABIs disagree for ~16k methods, so they are separate tables rather than one
+-- table with an arch column (existing consumers keep querying method_abi by
+-- (class, selector, is_class) and get exactly what they got before).
 CREATE TABLE method_abi (
   class       TEXT NOT NULL,
   selector    TEXT NOT NULL,
@@ -112,6 +116,31 @@ CREATE INDEX ix_method_abi_sel ON method_abi(selector);
 -- derive_posix_abi.py. Same token vocabulary as method_abi (g/f/i1/i2/v/?)
 -- so a consumer treats a libc call and a Cocoa send uniformly.
 CREATE TABLE posix_function_abi (
+  name        TEXT PRIMARY KEY,
+  ret_class   TEXT,
+  arg_classes TEXT
+);
+
+-- x86_64 counterpart of method_abi, derived by derive_method_abi_x64.py from the
+-- same encodings. Tokens are System V AMD64 per-eightbyte classes, not AAPCS64
+-- register counts (see abi_sysv.py): g=one INTEGER eightbyte · f=one SSE
+-- eightbyte · gg/gf/fg/ff=two eightbytes in order · x=X87 long double ·
+-- s=MEMORY return (hidden pointer in rdi) · m=MEMORY argument (copied to the
+-- stack) · v=void · ?=unmodelable.
+CREATE TABLE method_abi_x64 (
+  class       TEXT NOT NULL,
+  selector    TEXT NOT NULL,
+  is_class    INTEGER NOT NULL,
+  ret_class   TEXT,
+  arg_classes TEXT,
+  msgsend     TEXT,            -- objc_msgSend | objc_msgSend_stret | objc_msgSend_fpret
+  PRIMARY KEY (class, selector, is_class)  -- (arm64 always uses plain objc_msgSend)
+) WITHOUT ROWID;
+CREATE INDEX ix_method_abi_x64_sel ON method_abi_x64(selector);
+
+-- x86_64 counterpart of posix_function_abi, derived by derive_posix_abi_x64.py.
+-- Same token vocabulary as method_abi_x64.
+CREATE TABLE posix_function_abi_x64 (
   name        TEXT PRIMARY KEY,
   ret_class   TEXT,
   arg_classes TEXT
