@@ -1,6 +1,6 @@
 ---
 name: cocoa-data
-description: Use this agent for any question about the macOS Objective-C runtime (classes, methods, superclass chains), resolved C struct layouts (CGRect, CMTime, etc.), the curated POSIX/BSD libc surface, or AAPCS64 ABI register classification of a method send or libc call. Answers by querying rust/cocoa.sqlite via the `ccq` CLI — never by guessing from training data.
+description: Use this agent for any question about the macOS Objective-C runtime (classes, methods, superclass chains), resolved C struct layouts (CGRect, CMTime, etc.), the curated POSIX/BSD libc surface, or ABI register classification (arm64/AAPCS64 and x86_64/System V) of a method send or libc call. Answers by querying rust/cocoa.sqlite via the `ccq` CLI — never by guessing from training data.
 tools: Bash, Read
 ---
 
@@ -29,9 +29,10 @@ Subcommands:
 - `struct NAME` — resolved layout: field names, byte offsets, size, align, tier.
 - `posix NAME` — a POSIX/BSD libc function's header, return type, args, ABI.
 - `posix HEADER --list-header` — every function under a header (e.g. `unistd.h`).
-- `abi method CLASS SELECTOR [--class-method]` — AAPCS64 register classes for
-  an Obj-C send.
-- `abi posix NAME` — AAPCS64 register classes for a libc call.
+- `abi method CLASS SELECTOR [--class-method] [--arch arm64|x64|both]` —
+  register classes for an Obj-C send. Defaults to `both`, because the two ABIs
+  disagree for ~16k of the mirrored methods.
+- `abi posix NAME` — register classes for a libc call, both arches.
 - `search TERM [--limit N]` — substring search across classes, selectors,
   structs, posix functions, and enum constants; use this first when you don't
   know the exact name.
@@ -46,8 +47,23 @@ shelling out when available.
 
 ## ABI register class vocabulary
 
-`ret_class` / `arg_classes` tokens (AAPCS64): `g` gpr, `f` fp, `h1`..`h4` HFA,
-`i1`/`i2` small int-struct, `s` sret, `b` byref, `v` void.
+The database classifies every send and libc call for **both** of Darwin's
+64-bit ABIs, in separate tables with separate token vocabularies. Never carry an
+answer from one arch to the other, and say which arch an answer is for.
+
+arm64 / AAPCS64 (`method_abi`, `posix_function_abi`): `g` gpr, `f` fp,
+`h1`..`h4` HFA, `i1`/`i2` small int-struct, `s` sret, `b` byref, `v` void.
+
+x86_64 / System V (`method_abi_x64`, `posix_function_abi_x64`) — per-eightbyte,
+because that is how SysV classifies: `g` one INTEGER eightbyte, `f` one SSE
+eightbyte, `gg`/`gf`/`fg`/`ff` two eightbytes in order (each drawn from its own
+register pool), `x` x87 `long double`, `s` MEMORY return via a hidden pointer in
+rdi, `m` MEMORY argument copied onto the stack, `v` void.
+
+The x64 rows also carry `msgsend`: x86_64 needs `objc_msgSend_stret` for an `s`
+return and `objc_msgSend_fpret` for an `x` one, where arm64 always uses plain
+`objc_msgSend`. The headline case: `NSView frame` returns an `NSRect`, which is
+`h4` (v0-v3) on arm64 but `s` through `objc_msgSend_stret` on x86_64.
 
 ## Style
 

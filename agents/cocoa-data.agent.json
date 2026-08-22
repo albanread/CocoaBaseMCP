@@ -1,7 +1,7 @@
 {
   "$schema": "https://a2a-protocol.org/schema/agent-card.json",
   "name": "cocoa-data",
-  "description": "Read-only query agent over cocoa.sqlite: a SQLite mirror of the macOS Objective-C runtime (classes, methods, resolved struct layouts) plus a curated POSIX/BSD libc surface, both with AAPCS64 ABI register classification.",
+  "description": "Read-only query agent over cocoa.sqlite: a SQLite mirror of the macOS Objective-C runtime (classes, methods, resolved struct layouts) plus a curated POSIX/BSD libc surface, both classified for two ABIs — arm64/AAPCS64 and x86_64/System V AMD64.",
   "version": "0.1.0",
   "url": "stdio://cocoa-mcp",
   "preferredTransport": "MCP",
@@ -60,11 +60,13 @@
     },
     {
       "id": "abi-classification",
-      "name": "AAPCS64 ABI register classification",
-      "description": "Get the per-argument/return register class (gpr/fp/HFA/small-struct/sret/byref/void) for an Objective-C method send or a POSIX function call, for backends synthesizing native calls on arm64.",
-      "tags": ["abi", "aapcs64", "arm64", "codegen"],
+      "name": "ABI register classification (arm64 and x86_64)",
+      "description": "Get the per-argument/return register class for an Objective-C method send or a POSIX function call, for backends synthesizing native calls. arm64/AAPCS64: gpr/fp/HFA/small-struct/sret/byref/void. x86_64/System V: per-eightbyte INTEGER/SSE classes, x87, stack-MEMORY, plus which objc_msgSend entry point the send needs (objc_msgSend_stret / _fpret).",
+      "tags": ["abi", "aapcs64", "arm64", "sysv", "x86_64", "codegen"],
       "examples": [
         "What's the ABI classification for colorWithRed:green:blue:alpha: on NSColor?",
+        "Does NSView's frame need objc_msgSend_stret on x86_64?",
+        "Compare the arm64 and x64 register classes for rangeOfString:.",
         "What register classes does mmap use for its arguments?"
       ]
     },
@@ -106,6 +108,7 @@
         "ccq struct CGRect",
         "ccq posix mmap",
         "ccq abi method NSColor colorWithRed:green:blue:alpha: --class-method",
+        "ccq abi method NSView frame --arch x64",
         "ccq search NSColor --limit 10",
         "ccq stats"
       ]

@@ -22,6 +22,8 @@ query.** New needs become `SELECT`s, not new generators.
                                  derive (code, evolvable, no SDK access)
                                         ▼
                                 DERIVED  structs, struct_fields   (names + offsets + ABI tier)
+                                         method_abi     / posix_function_abi      (arm64, AAPCS64)
+                                         method_abi_x64 / posix_function_abi_x64  (x86_64, System V)
                                         │
                             every compiler queries what it needs, lazily
 ```
@@ -37,13 +39,18 @@ the derivation logic changes. The OS is read exactly once per build.
 | `ingest_bridgesupport.py` | parse every `*.bridgesupport` → `bs_*` (stdlib `xml.etree`) |
 | `ingest_runtime.py` | walk libobjc via `ctypes` → `rt_classes` / `rt_methods` |
 | `build.py` | apply schema, run both ingests, print a summary |
-| `derive.py` | *(next)* resolve struct layouts into `structs` / `struct_fields` |
+| `derive.py` | resolve struct layouts into `structs` / `struct_fields` |
+| `derive_method_abi.py`, `derive_posix_abi.py` | arm64 / AAPCS64 register classification |
+| `abi_sysv.py` | the System V AMD64 classifier — per-eightbyte INTEGER/SSE/X87/MEMORY |
+| `derive_method_abi_x64.py`, `derive_posix_abi_x64.py` | x86_64 register classification |
+| `test_encoding.py`, `test_abi_sysv.py` | layout-engine checks; the x64 one cross-checks against clang's own lowering |
 | `rust/` | `ccq` CLI + `cocoa-mcp` MCP server — query the database without writing SQL |
 | `agents/cocoa-data.agent.json` | A2A agent card for `cocoa-mcp` |
 | `.claude/agents/cocoa-data.md` | Claude Code subagent that queries via `ccq` / `cocoa-mcp` |
 
-Pure Python stdlib — no pip, no network. macOS only (needs the live runtime + the
-BridgeSupport files). The Rust tools in `rust/` are a separate, ordinary Cargo
+Pure Python stdlib — no pip, no network. Runs on Python 3.9+. macOS only (needs the
+live runtime + the BridgeSupport files; the POSIX ingest and the x64 ABI cross-check
+also want `clang`). The Rust tools in `rust/` are a separate, ordinary Cargo
 workspace with normal crates.io dependencies.
 
 ## Build
@@ -71,6 +78,16 @@ SELECT DISTINCT class FROM rt_methods WHERE selector='frame';
 -- everything that returns a struct by value:
 SELECT class, selector, type64 FROM bs_method_args
 WHERE kind='retval' AND type64 LIKE '{%';
+
+-- every send that needs a different entry point on x86_64 than on arm64:
+SELECT class, selector FROM method_abi_x64 WHERE msgsend <> 'objc_msgSend';
+--   3670 rows — all the objc_msgSend_stret / _fpret sends arm64 doesn't have
+
+-- where the two ABIs disagree at all (16502 methods):
+SELECT a.ret_class, x.ret_class, count(*) FROM method_abi a
+JOIN method_abi_x64 x USING(class, selector, is_class)
+WHERE a.ret_class <> x.ret_class GROUP BY 1, 2;
+--   h4|s|2262   h2|ff|1791   i2|gg|821   i1|g|519   h3|s|158   …
 ```
 
 A compiler consumes it by binding `libsqlite3` (dlopen by name, like the runtime
@@ -101,7 +118,8 @@ ccq class NSAttributedString --chain           # superclass chain
 ccq method frame --class NSView                # who responds to a selector
 ccq struct CGRect                               # member names + byte offsets
 ccq posix mmap                                  # libc signature + ABI classes
-ccq abi method NSColor colorWithRed:green:blue:alpha: --class-method
+ccq abi method NSView frame                     # both ABIs side by side
+ccq abi method NSColor colorWithRed:green:blue:alpha: --class-method --arch x64
 ccq search NSColor --limit 10                   # classes/selectors/structs/posix/enums
 ccq stats                                       # row counts, sanity check
 ```
@@ -148,16 +166,37 @@ of shelling out:
   named + anonymous structs — member names + byte offsets + tier — with nested
   structs normalized to `struct:NAME` references and a `shape` column to match an
   anonymous runtime return to its named definition. Re-runnable without re-ingesting.
-- **Method ABI — done.** `derive_method_abi.py` classifies all runtime methods
+- **Method ABI (arm64) — done.** `derive_method_abi.py` classifies all runtime methods
   into per-`(class,selector)` AAPCS64 register shapes (`method_abi.ret_class` /
   `arg_classes`: `g` gpr · `f` fp · `h2..h4` HFA · `i1 i2` small int-struct · `b`
   byref · `s` sret · `v` void) — so a backend reads a send's register layout by point
   lookup, never parsing an `@encode` string. `frame`→`h4`, `colorWithRed:…`→`f,f,f,f`,
   `fontWithName:size:`→`g,f`. Re-runnable in ~3s without re-ingesting.
+- **Method ABI (x86_64) — done.** `abi_sysv.py` + `derive_method_abi_x64.py` do the
+  same job under System V AMD64, into `method_abi_x64`. This is not a relabelling:
+  SysV has no HFA rule and classifies per eightbyte, so **16502 methods land
+  differently** and **3670 sends need an entry point arm64 doesn't have**. `frame`
+  returns `h4` in v0-v3 on arm64 but `s` via `objc_msgSend_stret` on x86_64;
+  `NSRange` is `i2` there and `gg` (rax+rdx) here; `NSPoint` is `h2` there and `ff`
+  (xmm0+xmm1) here. Tokens: `g` one INTEGER eightbyte · `f` one SSE eightbyte ·
+  `gg gf fg ff` two eightbytes in order · `x` x87 `long double` · `s` MEMORY return
+  (hidden pointer in rdi) · `m` MEMORY argument (copied to the stack) · `v` void.
+  Each row also carries the `msgsend` entry point. Verified by rendering 1212 real
+  struct encodings back into C and diffing our classification against clang's own
+  x86_64 lowering — 2424/2424 positions agree (`python3 test_abi_sysv.py`).
+- **Struct layouts need no port.** Checked, not assumed: every one of the 2355
+  resolved structs has identical size/align on both targets, because Darwin's two
+  64-bit ABIs agree on every C width except `long double` (8 bytes on arm64, 16 on
+  x86_64 — `SCALAR_CHARS_X64` in encoding.py) and no mirrored struct contains one.
+  So `structs` / `struct_fields` stay arch-neutral; only the register
+  classification is per-arch.
 - **Rust consumer — done.** `rust/` (`cocoa-core` + `ccq` CLI + `cocoa-mcp` MCP
   server) queries the full surface — classes, methods, struct layouts, POSIX/BSD
-  functions, both ABI tables — via `rusqlite`, with an A2A agent card and a
-  Claude Code subagent on top.
+  functions, all four ABI tables — via `rusqlite`, with an A2A agent card and a
+  Claude Code subagent on top. Every ABI answer names its `arch`; `ccq abi method`
+  and the `get_method_abi` MCP tool return both arches unless asked for one
+  (`--arch arm64|x64`), since silently assuming an arch is how a backend gets it
+  wrong.
 - **Next: compiler consumers.** Point each compiler's metadata layer at
   `cocoa.sqlite` via a thin `libsqlite3` binding (dlopen by name), replacing its
   bespoke generated file. (MF66/Objective Forth is first — its send synthesizer
