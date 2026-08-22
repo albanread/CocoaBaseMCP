@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "cocoa-data": {
+      "command": "/Volumes/S/CocoaBaseMCP/rust/target/release/cocoa-mcp",
+      "env": {
+        "COCOA_DATA_DB": "/Volumes/S/CocoaBaseMCP/cocoa.sqlite"
+      }
+    }
+  }
+}
