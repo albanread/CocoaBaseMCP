@@ -2,7 +2,7 @@
 
 Parses an Obj-C type-encoding string (runtime form `{?=qiIq}` or the named
 BridgeSupport `type64` `{CMTime="value"q...}`) into a layout tree, then computes:
-  * Apple-arm64 C layout  — size / align / field offsets (natural alignment)
+  * Apple C layout        — size / align / field offsets (natural alignment)
   * AAPCS64 return class   — registers vs sret (HFA aware)
   * exposure tier          — flat | nested | object
   * canon(shape)           — name-stripped signature, so an anonymous runtime
@@ -12,6 +12,12 @@ A `Ty` is a plain dict tagged by 'k':
   {'k':'scalar','s':'F64'} {'k':'ptr'} {'k':'bitfield','bits':3} {'k':'unknown','ch':'?'}
   {'k':'struct','name':str|None,'fields':[{'name':str|None,'ty':Ty},…]}
   {'k':'union', …same as struct…}   {'k':'array','len':int,'elem':Ty}
+
+Darwin's two 64-bit targets agree on every C width except `long double` (`D`):
+8 bytes on arm64 (it *is* `double`), 16 bytes of x87 extended on x86_64. Pass
+`SCALAR_CHARS_X64` as the parser's `chars` table to get the x86_64 reading; the
+default stays arm64, so every existing caller is unaffected. See abi_sysv.py for
+the SysV AMD64 register classification built on top of this.
 """
 
 # encoding char -> scalar name (arm64 / LP64 widths)
@@ -23,14 +29,20 @@ SCALAR_CHARS = {
     "f": "F32", "d": "F64", "D": "F64",  # long double == double on arm64-darwin
     "@": "Ptr", "#": "Ptr", "*": "Ptr", ":": "Ptr",
 }
+SCALAR_CHARS_ARM64 = SCALAR_CHARS
+# x86_64-darwin differs in exactly one width: `long double` is x87 extended,
+# 16 bytes / 16-byte aligned, and classifies X87 (never SSE, never an HFA).
+SCALAR_CHARS_X64 = {**SCALAR_CHARS, "D": "F80"}
 SCALAR_SIZE = {
     "I8": 1, "U8": 1, "Bool": 1, "I16": 2, "U16": 2,
     "I32": 4, "U32": 4, "I64": 8, "U64": 8, "F32": 4, "F64": 8, "Ptr": 8,
+    "F80": 16,  # x86_64 long double: 80-bit x87 value in a 16-byte slot
 }
 # canonical single-char per scalar, for the name-stripped shape signature
 NORM = {
     "I8": "c", "U8": "C", "Bool": "B", "I16": "s", "U16": "S",
     "I32": "i", "U32": "I", "I64": "q", "U64": "Q", "F32": "f", "F64": "d", "Ptr": "@",
+    "F80": "D",
 }
 SIZE_CAP = 256
 _QUALS = set("rnNoORV ")
@@ -38,9 +50,10 @@ _QUALS = set("rnNoORV ")
 
 # --------------------------------------------------------------------- parser
 class _Parser:
-    def __init__(self, s: str):
+    def __init__(self, s: str, chars=None):
         self.b = s
         self.i = 0
+        self.chars = chars or SCALAR_CHARS
 
     def peek(self):
         return self.b[self.i] if self.i < len(self.b) else None
@@ -99,7 +112,7 @@ class _Parser:
         if c is None:
             return {"k": "unknown", "ch": ""}
         self.bump()
-        return _scalar(c)
+        return _scalar(c, self.chars)
 
     def _object(self):
         # `@`=id, `@?`=block, `@"Class"`/`@"<Proto>"`=typed object. All are one
@@ -172,14 +185,31 @@ class _Parser:
         return fields
 
 
-def _scalar(c):
-    name = SCALAR_CHARS.get(c)
+def _scalar(c, chars=None):
+    name = (chars or SCALAR_CHARS).get(c)
     return {"k": "scalar", "s": name} if name else {"k": "unknown", "ch": c}
 
 
-def parse(enc: str):
+def parse(enc: str, chars=None):
     """Parse one type (the leading type of a method encoding, ignoring its tail)."""
-    return _Parser(enc).parse_type()
+    return _Parser(enc, chars).parse_type()
+
+
+def split_method_types(enc: str, chars=None):
+    """The leading types of a *method* encoding, ignoring the interspersed frame
+    offsets: [ret, self(@), _cmd(:), arg1, arg2, …]."""
+    p = _Parser(enc, chars)
+    out = []
+    while p.peek() is not None:
+        p.skip_quals()
+        c = p.peek()
+        if c is None:
+            break
+        if c.isdigit():
+            p.number()
+            continue
+        out.append(p.parse_type())
+    return out
 
 
 # --------------------------------------------------------------------- layout

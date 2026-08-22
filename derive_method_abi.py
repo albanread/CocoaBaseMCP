@@ -42,23 +42,6 @@ CREATE INDEX IF NOT EXISTS ix_method_abi_sel ON method_abi(selector);
 """
 
 
-def _split_types(enc):
-    """The leading types of a method encoding, ignoring the interspersed frame
-    offsets: [ret, self(@), _cmd(:), arg1, arg2, …]."""
-    p = E._Parser(enc)
-    out = []
-    while p.peek() is not None:
-        p.skip_quals()
-        c = p.peek()
-        if c is None:
-            break
-        if c.isdigit():
-            p.number()
-            continue
-        out.append(p.parse_type())
-    return out
-
-
 def _tok(ty, is_ret):
     k = ty["k"]
     if k == "scalar":
@@ -86,7 +69,7 @@ def _classify(enc):
     if not enc:
         return "?", "?"
     try:
-        ts = _split_types(enc)
+        ts = E.split_method_types(enc)
         if len(ts) < 3:
             return "?", "?"
         ret = _tok(ts[0], True)
