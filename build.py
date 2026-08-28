@@ -18,6 +18,7 @@ sys.path.insert(0, HERE)
 import derive  # noqa: E402
 import derive_method_abi  # noqa: E402
 import derive_method_ret_kind  # noqa: E402
+import derive_method_ret_class  # noqa: E402
 import derive_method_abi_x64  # noqa: E402
 import derive_posix_abi  # noqa: E402
 import derive_posix_abi_x64  # noqa: E402
@@ -29,13 +30,13 @@ DB = os.path.join(HERE, "cocoa.sqlite")
 SCHEMA = os.path.join(HERE, "schema.sql")
 
 SUMMARY_TABLES = [
-    "rt_classes", "rt_methods",
+    "rt_classes", "rt_methods", "rt_properties",
     "bs_structs", "bs_enums", "bs_constants", "bs_functions",
     "bs_function_args", "bs_classes", "bs_methods", "bs_method_args",
     "bs_cftypes", "bs_opaques",
     "posix_functions", "posix_function_args", "posix_function_abi",
     "structs", "struct_fields", "method_abi", "method_abi_x64",
-    "method_ret_kind",
+    "method_ret_kind", "method_ret_class",
     "posix_function_abi_x64",
 ]
 
@@ -54,8 +55,11 @@ def main() -> None:
 
     print("Runtime ...")
     try:
-        loaded, ncls, nmeth = ingest_runtime.ingest(conn)
-        print(f"  loaded {loaded} frameworks -> {ncls} classes, {nmeth} methods")
+        loaded, ncls, nmeth, nprop = ingest_runtime.ingest(conn)
+        print(
+            f"  loaded {loaded} frameworks -> {ncls} classes, {nmeth} methods,"
+            f" {nprop} properties"
+        )
     except Exception as e:  # noqa: BLE001 - BridgeSupport alone is still a useful DB
         print(f"  ! runtime ingest skipped: {e}")
 
@@ -73,6 +77,8 @@ def main() -> None:
     print(f"  {n_abi} methods -> method_abi (per-(class,selector) register classes)")
     n_ret_kind = derive_method_ret_kind.derive(conn)
     print(f"  {n_ret_kind} methods -> method_ret_kind (result TYPE, not register)")
+    n_ret_class = derive_method_ret_class.derive(conn)
+    print(f"  {n_ret_class} methods -> method_ret_class (WHICH object, from properties + instancetype)")
     n_posix_abi = derive_posix_abi.derive(conn)
     print(f"  {n_posix_abi} POSIX functions -> posix_function_abi (register classes)")
     n_abi_x64 = derive_method_abi_x64.derive(conn)

@@ -32,6 +32,25 @@ CREATE TABLE rt_methods (
 ) WITHOUT ROWID;
 CREATE INDEX ix_rt_methods_sel ON rt_methods(selector);
 
+-- Properties, and they are not a nicety: a property's attribute string is the
+-- ONLY place the live runtime records the CLASS of an object -- `T@"NSString"`
+-- rather than the bare `@` every method encoding gives. That is what lets a
+-- caller know `[textView textStorage]` is an NSTextStorage without reading a
+-- header, and it covers about 30% of every object-returning instance method.
+CREATE TABLE rt_properties (
+  class      TEXT NOT NULL,
+  name       TEXT NOT NULL,
+  is_class   INTEGER NOT NULL,   -- 0 = instance, 1 = class property
+  getter     TEXT,               -- the selector that reads it (G overrides the name)
+  setter     TEXT,               -- nil when readonly
+  type_class TEXT,               -- the named class, when the type is an object
+  protocols  TEXT,               -- comma-separated, from @"NSObject<NSCopying>"
+  encoding   TEXT,               -- the T attribute verbatim
+  attrs      TEXT,               -- the whole attribute string, nothing lost
+  PRIMARY KEY (class, name, is_class)
+) WITHOUT ROWID;
+CREATE INDEX ix_rt_properties_getter ON rt_properties(getter);
+
 -- ========================================================== RAW: BridgeSupport
 -- Every element keeps its complete attribute dict as JSON in `attrs`, so nothing
 -- the XML carries is ever lost — even attributes no compiler models yet.

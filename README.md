@@ -53,14 +53,34 @@ inferred from a 5,500-plus-selector database so `[arr count]` is a `CARDINAL`
 and `[view frame]` is an `NSRect`, no casts" — and whose answers this
 derivation reproduces exactly on every selector checked.
 
-**What it does not give**, because it is the question everyone asks first: the
-CLASS of a returned object. That is not here and is not in the SDK metadata at
-all. The runtime's encodings say `@`, not `@"NSString"` — 48 of 522,170
-methods carry the typed form — and BridgeSupport records only the retvals that
-are *unusual*: 4,918 BOOLs and some structs, and no object among them.
-MacModula2 does not recover it either; its generator maps `@` to `ObjC.Id` and
-its documentation says an unbound selector "just defaults to an `id` result".
-Only the headers have it, and reading them with clang is the one route to it.
+**Which object** is `method_ret_class`, and it very nearly was not here at
+all. The method's own encoding never says — `method_getTypeEncoding` gives a
+bare `@` for every object in the system, 48 of 522,170 carry the typed form,
+and BridgeSupport records only the retvals that are *unusual* (4,918 BOOLs and
+some structs, no object among them). On that evidence the class looked
+unrecoverable, and MacModula2 appeared to agree: its generator maps `@` to
+`ObjC.Id`.
+
+It was the wrong place to look. **A property's attribute string carries the
+class** — `T@"NSTextStorage"`, not `@` — and a property is read by a selector,
+so a getter's return class is simply known. `rt_properties` ingests all
+145,196 of them, 59,260 with a named class, and two sources then answer the
+question for **88,117 of 160,797** object-returning instance methods:
+
+| source | what | rows |
+|---|---|---|
+| `property` | the runtime's own `T@"Class"` | 59,260 |
+| `instancetype` | `+alloc`, `+new`, `-init…` answer the receiver | 39,648 |
+
+An `instancetype` row carries the sentinel `@self` rather than a class name,
+and that is not pedantry: `alloc` is declared on **NSObject**, so a lookup
+that walks the superclass chain — which is how every consumer resolves an
+inherited method — would find NSObject's row and answer that `[NSString
+alloc]` is an NSObject. It is an NSString. Only the caller knows the receiver.
+
+The remaining ~45% are genuinely header-only: `stringByAppendingString:`,
+`objectAtIndex:` and the rest of the non-property surface. Reading the headers
+with clang is the one route to those.
 
 ## Layout
 
