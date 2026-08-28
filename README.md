@@ -24,12 +24,43 @@ query.** New needs become `SELECT`s, not new generators.
                                 DERIVED  structs, struct_fields   (names + offsets + ABI tier)
                                          method_abi     / posix_function_abi      (arm64, AAPCS64)
                                          method_abi_x64 / posix_function_abi_x64  (x86_64, System V)
+                                         method_ret_kind                          (result TYPE, not register)
                                         │
                             every compiler queries what it needs, lazily
 ```
 
 Re-run the **raw** ingest only when the SDK changes. Rebuild **derived** whenever
 the derivation logic changes. The OS is read exactly once per build.
+
+## Two different questions about a result
+
+`method_abi.ret_class` answers an ABI question: which register the result comes
+back in. It deliberately cannot tell an `Int` from a `Bool` from an object,
+because AAPCS64 puts all three in `x0`.
+
+`method_ret_kind.kind` answers the other one — what TYPE a code generator
+should give the call site — from the `@encode` string:
+
+| | | | |
+|---|---|---|---|
+| `@` object (id) | `#` Class | `:` SEL | `*` char* |
+| `i` signed int | `u` unsigned int | `d` float/double | `B` bool |
+| `v` void | `^` pointer | `{` other struct | `?` unmodelable |
+| `R` CGRect/NSRect | `P` CGPoint/NSPoint | `S` CGSize/NSSize | `N` NSRange |
+
+The shape of this table is MacModula2's, whose README claims "return types
+inferred from a 5,500-plus-selector database so `[arr count]` is a `CARDINAL`
+and `[view frame]` is an `NSRect`, no casts" — and whose answers this
+derivation reproduces exactly on every selector checked.
+
+**What it does not give**, because it is the question everyone asks first: the
+CLASS of a returned object. That is not here and is not in the SDK metadata at
+all. The runtime's encodings say `@`, not `@"NSString"` — 48 of 522,170
+methods carry the typed form — and BridgeSupport records only the retvals that
+are *unusual*: 4,918 BOOLs and some structs, and no object among them.
+MacModula2 does not recover it either; its generator maps `@` to `ObjC.Id` and
+its documentation says an unbound selector "just defaults to an `id` result".
+Only the headers have it, and reading them with clang is the one route to it.
 
 ## Layout
 
@@ -41,6 +72,7 @@ the derivation logic changes. The OS is read exactly once per build.
 | `build.py` | apply schema, run both ingests, print a summary |
 | `derive.py` | resolve struct layouts into `structs` / `struct_fields` |
 | `derive_method_abi.py`, `derive_posix_abi.py` | arm64 / AAPCS64 register classification |
+| `derive_method_ret_kind.py` | what TYPE a result is, as distinct from which register it arrives in — see below |
 | `abi_sysv.py` | the System V AMD64 classifier — per-eightbyte INTEGER/SSE/X87/MEMORY |
 | `derive_method_abi_x64.py`, `derive_posix_abi_x64.py` | x86_64 register classification |
 | `test_encoding.py`, `test_abi_sysv.py` | layout-engine checks; the x64 one cross-checks against clang's own lowering |
