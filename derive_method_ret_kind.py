@@ -82,6 +82,33 @@ def _kind(enc: str) -> str:
     if head in ("@", "#", ":", "*"):
         return head
 
+    # BOOL is `c` on x86-64, and `B` only on arm64.
+    #
+    # `B` is C99 _Bool, which is what the arm64 runtime reports for BOOL. The
+    # x86-64 runtime does not: here `@encode(BOOL)` is `c`, signed char,
+    # because on this architecture that is what BOOL IS. So a predicate
+    # reaches this function indistinguishable from a one-byte integer, falls
+    # into _SIGNED as I8, and is typed `i`.
+    #
+    # It is not a corner: 59,468 methods return `c` on this machine, against
+    # 1,035 that report `B`, and they are predicates -- isValid:,
+    # hasSwitchedApp, supportsShaderMinLODClamp, allowsDocumentSharing,
+    # createsNewApplicationInstance. Typing all of them Int is wrong for
+    # every one, and it is what makes `view.isFlipped()` an Int here and a
+    # Bool on the sister machine, which breaks the promise that the same
+    # source builds on both.
+    #
+    # The ambiguity is accepted knowingly rather than overlooked: a method
+    # that genuinely returned a CHARACTER would now be typed Bool. Cocoa does
+    # not appear to have one, and if it does the cost is a wrong type for a
+    # one-byte value travelling in the same register -- not a wrong ABI. The
+    # opposite choice is wrong 59,468 times.
+    #
+    # Same fact as the one that made the ABI side treat B and c as a single
+    # class: that fixed which register, this fixes which type.
+    if head == "c":
+        return "B"
+
     k = ty.get("k")
     if k == "unknown":
         return "v" if ty.get("ch") == "v" else "?"
