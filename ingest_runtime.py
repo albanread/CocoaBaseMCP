@@ -23,6 +23,13 @@ FRAMEWORKS = [
     "/System/Library/Frameworks/CoreMedia.framework/CoreMedia",
     "/System/Library/Frameworks/WebKit.framework/WebKit",
     "/System/Library/Frameworks/JavaScriptCore.framework/JavaScriptCore",
+    # Metal and GameController: the game pane draws through one and reads
+    # controllers through the other. Metal arrives transitively with
+    # QuartzCore, but naming it here is what makes that a guarantee;
+    # GameController arrives no other way, so GCController and its
+    # leftThumbstick/buttonA selectors were absent until this line.
+    "/System/Library/Frameworks/Metal.framework/Metal",
+    "/System/Library/Frameworks/GameController.framework/GameController",
 ]
 
 
